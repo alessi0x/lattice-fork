@@ -136,8 +136,13 @@ for (const [presentationRuntimeBytes, error] of [[68 * MiB, null], [68 * MiB + 1
   await (error ? assert.rejects(check, error) : assert.doesNotReject(check));
 }
 // Linux stages larger ELF builds of the same runtime, under a budget of its own.
-for (const [presentationRuntimeBytes, error] of [[69 * MiB, null], [69 * MiB + 1, /Presentation runtime is \d+ bytes; budget is 72351744$/]]) {
+for (const [presentationRuntimeBytes, error] of [[76 * MiB, null], [76 * MiB + 1, new RegExp(`Presentation runtime is \\d+ bytes; budget is ${76 * MiB}$`)]]) {
   const check = checkAppSizeBudgets(workspace, { ...report, claudeAgentSdkExecutables: [], presentationRuntimeBytes }, { platform: "linux" });
+  await (error ? assert.rejects(check, error) : assert.doesNotReject(check));
+}
+// Windows stages the larger PE builds of the same runtime, under a budget of its own.
+for (const [presentationRuntimeBytes, error] of [[78 * MiB, null], [78 * MiB + 1, new RegExp(`Presentation runtime is \\d+ bytes; budget is ${78 * MiB}$`)]]) {
+  const check = checkAppSizeBudgets(workspace, { ...report, claudeAgentSdkExecutables: [], presentationRuntimeBytes }, { platform: "win32", arch: "x64" });
   await (error ? assert.rejects(check, error) : assert.doesNotReject(check));
 }
 
