@@ -23,6 +23,12 @@ const LATTICE_EDITOR_STYLES = `
   --sidebar-ring: var(--muted-foreground);
 }
 
+/* Speaker notes nest lists three deep, and upstream marks the third level with
+   a square. Lattice's list markers are always round. */
+.md :is(ul, ol) :is(ul, ol) ul {
+  list-style-type: disc;
+}
+
 /* Keep small labels such as the active page number legible while backgrounds
    and selection outlines use the lighter active surface above. */
 .text-brand {
@@ -83,6 +89,9 @@ const LATTICE_EDITOR_STYLES = `
 :root:not(.dark) {
   --card: #fafafa;
   --popover: #fafafa;
+  /* Menus, dialogs and the save card are translucent blurred panels; upstream
+     fills them with pure white, so the light panel is #FAFAFA at its opacity. */
+  --material: rgb(250 250 250 / 0.72);
   --lattice-control: oklch(0.5 0 0);
   --lattice-control-hover: oklch(0.45 0 0);
 }
