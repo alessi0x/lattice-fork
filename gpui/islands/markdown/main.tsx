@@ -43,6 +43,7 @@
  *   md:annotate-selection               the app's Annotate selection: open the note form on the selection
  *   md:review         { review }        the proposal under review; its card's choices: md:review-action (`proposal.tsx`)
  *   doc:editable      { editable }      the file may (not) be edited here
+ *   md:print, md:print-done   Export PDF's copy of the document for paper (`print.tsx`)
  * Page to host:
  *   md:change         { source, base, join }  the whole file after an edit made against `base`;
  *                     `join` when it falls in the previous edit's undo group (`undo-group.ts`)
@@ -65,6 +66,7 @@
  *   md:import-asset   (request) { base64, type } → project path | null
  *   md:locate-quote   (request) { quote } → { page, first, last } | null   a passage of the paper's
  *                     full text in its PDF, for the reader's Copy source link and Add to note
+ *   md:printable      md:print's copy has drawn (`print.tsx`)
  *
  * A paper's text offers those two where a selection ends
  * (`paper-selection-actions.tsx`, as the Tauri reader does); Add to note
@@ -90,9 +92,10 @@ import type { VisualRevealTarget } from "../../../src/editor/markdown/visual-edi
 import type { SavedTable, TableColumnWidths } from "../../../src/editor/markdown/engine/table-column-widths";
 import type { ListFold } from "../../../src/editor/markdown/engine/list-folds";
 import { useListFoldsProp } from "./list-folds-prop";
+import { importAsset, loadAsset, readProjectFile } from "./project-files";
+import { PrintCopy, usePrintRequest } from "./print";
 import { katexMacrosFromSources } from "../../../src/editor/latex/latex-text";
-import { hostErrorMessage, markdownFrontmatterEnd } from "../../../src/app-utils";
-import { showError } from "../../../src/app/notify";
+import { markdownFrontmatterEnd } from "../../../src/app-utils";
 import type { FileNode, PaperSummary } from "../../../src/app-types";
 import type { PresenceCursor } from "../../../src/overleaf/overleaf-editor-extensions";
 import { NO_OVERLEAF, useOverleafChanges, type MarkdownOverleaf } from "./overleaf";
@@ -220,27 +223,6 @@ let pendingFlush: (() => boolean) | null = null;
 const undoGrouping = new UndoGrouping();
 document.addEventListener("beforeinput", () => undoGrouping.input(performance.now()), true);
 
-const readProjectFile = (path: string) => host().request<string>("md:read", { path });
-/** A figure as the host loads it: its URL, and a PDF page's width in points where the host knows it. */
-type LoadedImage = { url: string; points?: number };
-const loadAsset = (path: string) => host().request<string | LoadedImage | null>("md:load-asset", { path })
-  .then((loaded) => (typeof loaded === "string" ? loaded : loaded?.url ?? null))
-  .catch(() => null);
-
-/** An image the visual editor was given, saved under `figures/`; a refusal is shown, as the Tauri app's import shows it. */
-async function importAsset(file: File): Promise<string | null> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
-  return host().request<string | null>("md:import-asset", { base64: btoa(binary), type: file.type || "image/png" })
-    .catch((reason: unknown) => {
-      showError(hostErrorMessage(reason));
-      return null;
-    });
-}
-
 /** The number of lines before `offset` in `text`. */
 function lineOf(text: string, offset: number): number {
   let line = 0;
@@ -292,6 +274,11 @@ function Markdown() {
   const editorComments = useAnnotations(start);
   const proposal = useProposalCard(viewportRef, split, reveal !== null);
   const annotate = useAnnotationComposer(opened?.path, sourceRef, Boolean(paper));
+  // An edit the editor still holds goes into the print, and to the host first.
+  const print = usePrintRequest(useCallback(() => {
+    pendingFlush?.();
+    return sourceRef.current.slice(markdownFrontmatterEnd(sourceRef.current));
+  }, []));
 
   useEffect(() => {
     const bridge = host();
@@ -633,6 +620,20 @@ function Markdown() {
       </Fragment>
     </ScrollArea>
     {proposal}
+    {print && (
+      <PrintCopy
+        key={print.id}
+        print={print}
+        activePath={opened.path}
+        optimizeForReading={Boolean(paper)}
+        textColors
+        cjkSpacing
+        macros={macros}
+        onLoadAsset={loadAsset}
+        assetRevision={assetRevision}
+        tableColumnWidths={tableColumnWidths}
+      />
+    )}
     {paperForSelection && paperPdf && (
       <PaperSelectionActions
         shellRef={shellRef}
