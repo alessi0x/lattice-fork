@@ -10,12 +10,14 @@
 //! `window.rs`); each asks for the toolbar action it offers.
 //!
 //! Pages are laid out from their sizes at once (`layout.rs`) and scroll in
-//! one container, so a page never moves while it draws. Only the pages on
-//! screen and two on each side keep their images; the rest are released
-//! from memory and from the GPU atlas, so a long PDF holds a handful of
-//! pages however far it is scrolled. A page larger than `MAX_PAGE_PIXELS`
-//! at its zoom is drawn smaller, with the part on screen drawn again at full
-//! size on top, as PDF.js caps a canvas and adds a detail one.
+//! one container, so a page never moves while it draws. A page is a preview
+//! of the whole page under 512 px tiles at the exact scale it is shown at
+//! (`view/pages.rs`), and every viewer's images are counted against one byte
+//! limit (`view/cache.rs`); over it the app lets go of tiles, then
+//! previews, longest unused first across all viewers. Any image of a viewer
+//! its host has hidden (`set_hidden`) can go, but of a viewer on screen only
+//! what it does not want now, so a long PDF holds what fits however far it
+//! is scrolled.
 
 use crate::settings::localized::LocalizedPlaceholder as _;
 use std::{
@@ -40,6 +42,7 @@ use lattice_i18n::t;
 
 mod annotate;
 mod autoscroll;
+mod cache;
 mod review;
 pub use review::ReviewSource;
 mod citation;
@@ -47,8 +50,10 @@ mod column;
 mod compound;
 mod drafts;
 mod events;
+mod evict;
 mod host;
 mod hover_card;
+mod inspect;
 mod links;
 mod live;
 mod notes;
@@ -61,8 +66,10 @@ mod rebuild;
 mod search;
 mod spread;
 mod sync_mark;
+mod tile_plan;
 mod window_wide;
 
+pub use cache::{CACHE_LIMIT_BYTES, cache_limit, set_cache_limit};
 pub use citation::CitationLookup;
 pub use compound::CompoundSource;
 pub use notes::{NoteDestination, OverleafNotes, PdfNotes, note_destination};
@@ -139,6 +146,8 @@ pub struct PdfView {
     opens: usize,
     pub(super) document: Option<Document>,
     pub(super) pages: Vec<PageSlot>,
+    /// What the engine was asked to draw for the pages, and what they hold.
+    pub(super) drawing: pages::Drawing,
     pub(super) layout: Layout,
     pub(super) scale: f32,
     pub(super) fit: Option<FitMode>,
@@ -236,6 +245,7 @@ impl EventEmitter<PdfViewEvent> for PdfView {}
 
 impl PdfView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cache::register(cx.weak_entity(), cx);
         preferences::load();
         let preference = preferences::get();
         let engine = PdfEngine::global(cx);
@@ -264,13 +274,9 @@ impl PdfView {
                 if let Some(layer) = &mut this.live {
                     layer.release_all(cx);
                 }
+                this.drawing.cancel_all();
                 for slot in &mut this.pages {
-                    for drawn in [&mut slot.base, &mut slot.detail] {
-                        drawn.cancel();
-                        if let Some(image) = drawn.image.take() {
-                            cx.drop_image(image, None);
-                        }
-                    }
+                    slot.release_app(cx);
                 }
             }),
         ];
@@ -284,6 +290,7 @@ impl PdfView {
             opens: 0,
             document: None,
             pages: Vec::new(),
+            drawing: Default::default(),
             layout: Layout::default(),
             scale: preference.scale,
             fit: preference.fit_mode,
@@ -464,10 +471,11 @@ impl PdfView {
         if let Some(layer) = &mut self.live {
             layer.release_every(window);
         }
+        self.drawing.cancel_all();
         for mut slot in self.pages.drain(..) {
-            slot.base.release(window);
-            slot.detail.release(window);
+            slot.release(window);
         }
+        self.recount();
         self.document = None;
         self.layout = Layout::default();
         self.selection = None;
